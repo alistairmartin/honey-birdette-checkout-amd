@@ -11,9 +11,14 @@
 // and nothing here stores PII: contact fields are hashed before they are
 // compared, and only ids, statuses, tags, counts and hashes are written.
 
-import { createHash } from "node:crypto";
-import { gzipSync, gunzipSync } from "node:zlib";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { promisify } from "node:util";
+import { gzip, gunzipSync } from "node:zlib";
 import prisma from "../db.server";
+
+// Async gzip runs on the libuv thread pool, so compressing a 35 KB product
+// body never blocks the event loop the webhook responses are waiting on.
+const gzipAsync = promisify(gzip);
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -663,6 +668,9 @@ export async function recordWebhookEvent({
   payload,
   headers,
   payloadBytes,
+  // The body exactly as Shopify sent it, when the caller has it. Saves
+  // re-serialising the payload for storage.
+  rawBody,
 }) {
   const p = payload && typeof payload === "object" ? payload : {};
   const { resourceType, resourceId } = resourceKey(topic, p);
@@ -709,14 +717,14 @@ export async function recordWebhookEvent({
     // Raw body alongside, compressed. Best effort: a failure here must not
     // lose the event row or make Shopify retry.
     try {
-      const text = JSON.stringify(p);
+      const text = typeof rawBody === "string" ? rawBody : JSON.stringify(p);
       await prisma.webhookPayload.create({
         data: {
           webhookId,
           shop,
           receivedAt: row.receivedAt,
           bytes: Buffer.byteLength(text),
-          body: gzipSync(text),
+          body: await gzipAsync(text),
         },
       });
     } catch (err) {
@@ -729,6 +737,102 @@ export async function recordWebhookEvent({
     }
     throw err;
   }
+}
+
+// ---------------------------------------------------------------------------
+// Record queue. The webhook handler answers Shopify first and hands the
+// delivery to this queue, which writes one event at a time.
+//
+// Why: on 20 Nov 2026 a bulk product edit on AU sent ~70 products/update per
+// second. Each delivery started its own three queries straight away, the
+// Prisma pool backed up, and every later request (including the session
+// lookup inside authenticate.webhook) waited in line behind them. Responses
+// went from 5 ms to 4-12 seconds and Shopify logged "No response from app".
+//
+// One writer at a time matches SQLite (single writer anyway), keeps the pool
+// free for everything else, and makes repeatOfPrev correct inside a burst
+// because each event sees the row written just before it.
+// ---------------------------------------------------------------------------
+
+// Bodies wait in memory as raw strings. Cap the backlog well under the 512 MB
+// instance; past the cap deliveries are still answered 200 but not recorded.
+const QUEUE_MAX_BYTES = 64 * 1024 * 1024;
+
+const recordQueue = [];
+let recordQueueBytes = 0;
+let recordQueueDraining = false;
+let recordQueueDropped = 0;
+
+async function drainRecordQueue() {
+  if (recordQueueDraining) return;
+  recordQueueDraining = true;
+  try {
+    while (recordQueue.length) {
+      const job = recordQueue.shift();
+      recordQueueBytes -= job.size;
+      try {
+        await recordWebhookEvent({
+          shop: job.shop,
+          topic: job.topic,
+          payload: job.payload ?? JSON.parse(job.rawBody),
+          headers: job.headers,
+          payloadBytes: job.payloadBytes,
+          rawBody: job.rawBody,
+        });
+      } catch (err) {
+        console.error(
+          `[webhook-monitor] ${job.topic} on ${job.shop} failed:`,
+          err?.message || err,
+        );
+      }
+    }
+    if (recordQueueDropped) {
+      console.warn(
+        `[webhook-monitor] backlog was full: ${recordQueueDropped} deliveries answered but not recorded`,
+      );
+      recordQueueDropped = 0;
+    }
+  } finally {
+    recordQueueDraining = false;
+  }
+}
+
+// Never throws and never waits on the database. Pass rawBody (preferred) or
+// an already parsed payload. Returns false when the backlog is full.
+export function enqueueWebhookEvent({
+  shop,
+  topic,
+  headers,
+  payloadBytes,
+  rawBody,
+  payload,
+}) {
+  const size =
+    typeof rawBody === "string" ? rawBody.length : payloadBytes || 0;
+  if (recordQueueBytes + size > QUEUE_MAX_BYTES) {
+    recordQueueDropped += 1;
+    return false;
+  }
+  recordQueue.push({ shop, topic, headers, payloadBytes, rawBody, payload, size });
+  recordQueueBytes += size;
+  // setImmediate: let the response go out before the first query starts.
+  if (!recordQueueDraining) setImmediate(drainRecordQueue);
+  return true;
+}
+
+// X-Shopify-Topic ("products/update") to the key authenticate.webhook returns
+// ("PRODUCTS_UPDATE").
+export function topicKey(headerValue) {
+  return String(headerValue || "").toUpperCase().replace(/[/.]/g, "_");
+}
+
+// Same check authenticate.webhook does: base64 HMAC-SHA256 of the raw body
+// with the app secret, compared in constant time.
+export function verifyWebhookHmac(rawBody, hmacHeader, secret) {
+  if (!hmacHeader || !secret) return false;
+  const expected = createHmac("sha256", secret).update(rawBody, "utf8").digest();
+  const given = Buffer.from(hmacHeader, "base64");
+  return given.length === expected.length && timingSafeEqual(given, expected);
 }
 
 // The stored raw body for one event, parsed. Null when pruned or never stored.

@@ -6,35 +6,68 @@ import {
 } from "../lib/lubricantBundle.server";
 import {
   MONITORED_TOPICS,
+  enqueueWebhookEvent,
   readWebhookHeaders,
-  recordWebhookEvent,
+  topicKey,
+  verifyWebhookHmac,
 } from "../lib/webhookMonitor.server";
 import { tagGiftRedemptions } from "../lib/loyaltyExclusives.server";
 
 export const action = async ({ request }) => {
-  // Read headers and body size before authenticate.webhook consumes the body.
-  // These are observation-only inputs for the webhook monitor.
+  // Observation-only inputs for the webhook monitor, read before the body is
+  // consumed.
   const monitorHeaders = readWebhookHeaders(request);
-  const payloadBytes = Number(request.headers.get("content-length")) || 0;
+  const rawBody = await request.text();
+  const payloadBytes =
+    Buffer.byteLength(rawBody) ||
+    Number(request.headers.get("content-length")) ||
+    0;
+  const headerTopic = topicKey(request.headers.get("X-Shopify-Topic"));
 
-  const { topic, shop, session, admin, payload } =
-    await authenticate.webhook(request);
-
-  // Webhook monitor: record and return, never process. One cheap insert, no
-  // Admin API, and it runs even when the shop has uninstalled (no admin) so
-  // the record is complete. See WEBHOOK_MONITOR_HANDOFF.md.
-  if (MONITORED_TOPICS.has(topic)) {
-    // Not awaited: Shopify fails a delivery that takes over 5 seconds, and a
-    // busy database (rollup, prune, a heavy dashboard read) must never be the
-    // reason. The 200 goes out now and the insert finishes in the background.
-    recordWebhookEvent({
-      shop,
-      topic,
-      payload,
+  // Fast path for monitor-only topics: check the HMAC here and answer without
+  // touching the database. authenticate.webhook loads the shop's session from
+  // SQLite, and during a burst (a bulk product edit sends ~70 a second) that
+  // read queued behind the monitor's own writes until Shopify gave up at 5
+  // seconds. ORDERS_CREATE is excluded because it needs the admin client.
+  if (MONITORED_TOPICS.has(headerTopic) && headerTopic !== "ORDERS_CREATE") {
+    const valid = verifyWebhookHmac(
+      rawBody,
+      request.headers.get("X-Shopify-Hmac-Sha256"),
+      process.env.SHOPIFY_API_SECRET,
+    );
+    if (!valid) return new Response(null, { status: 401 });
+    enqueueWebhookEvent({
+      shop: request.headers.get("X-Shopify-Shop-Domain") || "",
+      topic: headerTopic,
       headers: monitorHeaders,
       payloadBytes,
-    }).catch((err) => {
-      console.error(`[webhook-monitor] ${topic} on ${shop} failed:`, err?.message || err);
+      rawBody,
+    });
+    return new Response();
+  }
+
+  // Everything else goes through the library. The body was read above, so
+  // hand it a fresh request carrying the same bytes.
+  const { topic, shop, session, admin, payload } = await authenticate.webhook(
+    new Request(request.url, {
+      method: request.method,
+      headers: request.headers,
+      body: rawBody,
+    }),
+  );
+
+  // Webhook monitor: record and return, never process. Runs even when the
+  // shop has uninstalled (no admin) so the record is complete. The write is
+  // queued, not awaited: Shopify fails a delivery that takes over 5 seconds.
+  // See WEBHOOK_MONITOR_HANDOFF.md.
+  if (MONITORED_TOPICS.has(topic)) {
+    enqueueWebhookEvent({
+      shop,
+      topic,
+      headers: monitorHeaders,
+      payloadBytes,
+      rawBody,
+      payload,
     });
     // One-per-customer gifts (GWP and loyalty exclusives): tag the customer with
     // each redeemed gift's tag. Also not awaited, for the same 5-second reason.
