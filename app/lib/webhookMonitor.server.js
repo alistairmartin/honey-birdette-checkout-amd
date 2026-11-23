@@ -1348,15 +1348,15 @@ export async function readBucketEvents({
   };
   // Filter options come from the whole bucket (topic applied, nothing else)
   // so narrowing one filter never empties the others.
-  const optionRows = await prisma.webhookEvent.findMany({
+  // groupBy runs as SQL GROUP BY. findMany + distinct dedupes in Prisma's
+  // memory after pulling every row in the bucket.
+  const optionRows = await prisma.webhookEvent.groupBy({
+    by: ["classification", "resourceType", "source"],
     where: {
       shop,
       receivedAt: { gte: start, lt: end },
       ...(topic ? { topic } : {}),
     },
-    select: { classification: true, resourceType: true, source: true },
-    distinct: ["classification", "resourceType", "source"],
-    take: 5000,
   });
   const options = {
     classes: [...new Set(optionRows.map((r) => r.classification))].sort(),
@@ -1413,20 +1413,33 @@ export async function readBucketEvents({
   }
   const prevByKey = new Map();
   const keyList = [...keys.values()];
-  for (let i = 0; i < keyList.length; i += 200) {
-    const chunk = keyList.slice(i, i + 200);
-    const prevRows = await prisma.webhookEvent.findMany({
-      where: { shop, receivedAt: { lt: start }, OR: chunk },
-      orderBy: { receivedAt: "desc" },
-      distinct: ["resourceType", "resourceId"],
-      select: {
-        resourceType: true,
-        resourceId: true,
-        receivedAt: true,
-        summaryJson: true,
-      },
-    });
+  // One index seek per resource on [shop, resourceType, resourceId,
+  // receivedAt]. The old single query (OR of 200 keys + distinct) made SQLite
+  // walk every row before the bucket and Prisma dedupe them in memory, which
+  // took minutes on a busy shop.
+  for (let i = 0; i < keyList.length; i += 25) {
+    const chunk = keyList.slice(i, i + 25);
+    const prevRows = await Promise.all(
+      chunk.map((k) =>
+        prisma.webhookEvent.findFirst({
+          where: {
+            shop,
+            resourceType: k.resourceType,
+            resourceId: k.resourceId,
+            receivedAt: { lt: start },
+          },
+          orderBy: { receivedAt: "desc" },
+          select: {
+            resourceType: true,
+            resourceId: true,
+            receivedAt: true,
+            summaryJson: true,
+          },
+        }),
+      ),
+    );
     for (const p of prevRows) {
+      if (!p) continue;
       prevByKey.set(`${p.resourceType}|${p.resourceId}`, {
         receivedAt: p.receivedAt,
         summary: parseSummary(p),

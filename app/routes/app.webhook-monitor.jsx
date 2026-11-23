@@ -1026,7 +1026,9 @@ function BucketDetail({
   const activeCount = [f.class, f.type, f.source, f.q].filter(Boolean).length +
     (f.repeats ? 1 : 0);
 
-  const rows = (data?.events || []).map((e) => {
+  // While a load is in flight fetcher.data still holds the previous filter's
+  // rows; never show those under the new filter.
+  const rows = (loading ? [] : data?.events || []).map((e) => {
     const href = adminUrl(shop, e.resourceType, e.resourceId, e.orderId);
     const label = e.resourceName || e.resourceId;
     const lag = e.triggeredAt
@@ -1450,13 +1452,17 @@ export default function WebhookMonitor() {
       return next;
     });
 
+  // Paused while a bar drill-down is open: a revalidation aborts and restarts
+  // the in-flight bucket load, so a slow load would never finish and the
+  // overlay would sit on "loading" with the previous filter's rows.
+  const drillOpen = Boolean(bucket);
   useEffect(() => {
-    if (!autoRefresh) return undefined;
+    if (!autoRefresh || drillOpen) return undefined;
     const id = setInterval(() => {
       if (revalidator.state === "idle") revalidator.revalidate();
     }, 30000);
     return () => clearInterval(id);
-  }, [autoRefresh, revalidator]);
+  }, [autoRefresh, drillOpen, revalidator]);
 
   useEffect(() => {
     setBucket(null);
