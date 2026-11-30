@@ -10,9 +10,10 @@ import {
 interface OfferConfig {
   enabled?: boolean;
   // "min_spend" | "subscription" | "buy_x_get_y" | "buy_x_and_min_spend".
-  // min_spend and buy_x_and_min_spend are gated on subtotal here; the other two
-  // are gated by the checkout extension, which only adds the gift line when the
-  // offer qualifies.
+  // min_spend and buy_x_and_min_spend are gated on subtotal here. The "buy X"
+  // half of buy_x_get_y and buy_x_and_min_spend is gated here too, via
+  // `qualifying_product_ids`. subscription is gated by the checkout extension,
+  // which only adds the gift line when the offer qualifies.
   trigger_type?: string;
   // "percentage" (default) or "fixed_amount".
   discount_type?: string;
@@ -24,10 +25,11 @@ interface OfferConfig {
   discount_amounts?: Record<string, number>;
   // Minimum cart subtotal per ISO currency code (AUD, NZD, USD, CAD, GBP, EUR, AED).
   thresholds?: Record<string, number>;
-  // buy_x_and_min_spend only: the products that satisfy the "buy X" half of the
-  // trigger. The admin resolves the config's `product_tag` to Product gids on
-  // every sync, because functions can't read product tags from the cart. An empty
-  // or missing list fails the gate closed - see the trigger check below.
+  // buy_x_get_y / buy_x_and_min_spend: the products that satisfy the "buy X"
+  // half of the trigger. The admin resolves the config's `product_tag` (plus any
+  // hand-picked products) to Product gids on every sync, because functions can't
+  // read product tags from the cart. An empty list fails the gate closed - see
+  // the trigger check below.
   qualifying_product_ids?: string[];
   // The gift product. Any variant of this product in the cart is discounted.
   // Kept for backward-compat with older configs; `productIds` is the full set.
@@ -150,12 +152,24 @@ export function cartLinesDiscountsGenerateRun(
 
     const trigger = String(config.trigger_type || 'min_spend');
 
-    // "Buy X" half of buy_x_and_min_spend: the cart must hold at least one
-    // non-gift line whose product is in the resolved qualifying set. Functions
-    // can't read product tags, so the admin resolves the config's `product_tag`
-    // to Product gids on every sync. If that resolution produced nothing, the
-    // gate can't be checked here - fail closed rather than give the gift away.
-    if (trigger === 'buy_x_and_min_spend') {
+    // "Buy X" half of buy_x_get_y and buy_x_and_min_spend: the cart must hold at
+    // least one non-gift line whose product is in the resolved qualifying set.
+    // Without this, a gift added straight from its product page is discounted
+    // even though the cart never held the qualifying product. Functions can't
+    // read product tags, so the admin resolves the config's `product_tag` to
+    // Product gids on every sync. If that resolution produced nothing, the gate
+    // can't be checked here - fail closed rather than give the gift away.
+    //
+    // buy_x_get_y payloads synced before this gate existed carry no
+    // `qualifying_product_ids` key at all; those stay ungated until the offer is
+    // re-saved in the admin, so deploying the function never switches off a live
+    // offer.
+    const legacyBuyXGetY =
+      trigger === 'buy_x_get_y' && !Array.isArray(config.qualifying_product_ids);
+    if (
+      (trigger === 'buy_x_and_min_spend' || trigger === 'buy_x_get_y') &&
+      !legacyBuyXGetY
+    ) {
       const qualifyingIds = new Set(
         Array.isArray(config.qualifying_product_ids)
           ? config.qualifying_product_ids

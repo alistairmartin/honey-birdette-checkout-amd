@@ -103,12 +103,34 @@ describe('existing triggers are unchanged', () => {
   });
 
   it('buy_x_get_y still applies without a spend gate', () => {
-    const r = run([line('g', GIFT, 50)], {
+    const r = run([line('v', VICTORIANA, 10), line('g', GIFT, 50)], {
       ...baseConfig,
       trigger_type: 'buy_x_get_y',
       thresholds: {},
     });
     expect(discounted(r)).toHaveLength(1);
+  });
+});
+
+describe('buy_x_get_y', () => {
+  const bxgy = {...baseConfig, trigger_type: 'buy_x_get_y', thresholds: {}};
+
+  it('withholds the discount when the gift is in the cart without the qualifying product', () => {
+    expect(run([line('g', GIFT, 50)], bxgy).operations).toHaveLength(0);
+    expect(run([line('o', OTHER, 300), line('g', GIFT, 50)], bxgy).operations).toHaveLength(0);
+  });
+
+  it('fails closed when the qualifying list is empty', () => {
+    const r = run([line('v', VICTORIANA, 10), line('g', GIFT, 50)], {
+      ...bxgy,
+      qualifying_product_ids: [],
+    });
+    expect(r.operations).toHaveLength(0);
+  });
+
+  it('stays ungated for payloads synced before the gate existed (no key)', () => {
+    const {qualifying_product_ids: _omit, ...legacy} = bxgy;
+    expect(discounted(run([line('g', GIFT, 50)], legacy))).toHaveLength(1);
   });
 });
 

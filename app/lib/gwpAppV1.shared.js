@@ -192,9 +192,10 @@ function collectGiftTargets(c) {
 // omitting it from the metafield.
 //
 // `qualifyingProductIds` is the config's `product_tag` already resolved to Product
-// gids by the caller (see resolveQualifyingProductIds in gwpAppV1.server.js). Only
-// buy_x_and_min_spend uses it: the function can't read product tags, so it needs
-// the ids to enforce the "buy X" half of the trigger itself.
+// gids by the caller (see resolveQualifyingProductIds in gwpAppV1.server.js). The
+// buy_x_get_y and buy_x_and_min_spend triggers use it: the function can't read
+// product tags, so it needs the ids to enforce the "buy X" half of the trigger
+// itself.
 export function buildFunctionConfig(c, qualifyingProductIds = []) {
   if (!c || typeof c !== "object") return null;
   const { productIds, variantIds } = collectGiftTargets(c);
@@ -209,7 +210,7 @@ export function buildFunctionConfig(c, qualifyingProductIds = []) {
     ...(discount_type === "fixed_amount"
       ? { discount_amounts: discountAmountsFromConfig(c) }
       : {}),
-    ...(trigger_type === "buy_x_and_min_spend"
+    ...(trigger_type === "buy_x_and_min_spend" || trigger_type === "buy_x_get_y"
       ? {
           qualifying_product_ids: Array.isArray(qualifyingProductIds)
             ? qualifyingProductIds

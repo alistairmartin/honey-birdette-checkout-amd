@@ -471,7 +471,7 @@ async function resolveQualifyingProductIds(admin, productTag) {
     }
   } catch (err) {
     console.error(`GWP: resolving products for tag "${tag}" failed`, err);
-    // Fail closed. The function skips a buy_x_and_min_spend offer with an empty
+    // Fail closed. The function skips a buy-X offer with an empty
     // qualifying list, so a lookup failure withholds the gift rather than giving
     // it away to carts that never had the tagged product.
     return [];
@@ -482,7 +482,8 @@ async function resolveQualifyingProductIds(admin, productTag) {
 // The qualifying-product ids a config's function payload needs, or [] when its
 // trigger doesn't gate on a tagged product.
 async function qualifyingProductIdsFor(admin, config) {
-  if (String(config?.trigger_type || "") !== "buy_x_and_min_spend") return [];
+  const trigger = String(config?.trigger_type || "");
+  if (trigger !== "buy_x_and_min_spend" && trigger !== "buy_x_get_y") return [];
   // Tagged products plus any hand-picked ones (either qualifies).
   const tagged = await resolveQualifyingProductIds(admin, config?.product_tag);
   const picked = buyXProductIdsFromConfig(config).map((id) => `gid://shopify/Product/${id}`);
