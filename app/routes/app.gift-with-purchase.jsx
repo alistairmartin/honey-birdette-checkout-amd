@@ -1610,7 +1610,9 @@ export default function GiftWithPurchasePage() {
 
   const showProductTag = builder.trigger_type !== "subscription";
   const showMinSpend = triggerUsesMinSpend(builder.trigger_type);
-  const showBuyXHint = builder.trigger_type === "buy_x_and_min_spend";
+  // The side cart shows this hint for both "buy X" triggers, so both can edit it.
+  const showBuyXHint =
+    builder.trigger_type === "buy_x_and_min_spend" || builder.trigger_type === "buy_x_get_y";
   const showRedeemedTag = builder.redemption_type === "one_per_customer";
 
   return (
@@ -1939,12 +1941,16 @@ export default function GiftWithPurchasePage() {
 
                     {showBuyXHint && (
                       <TextField
-                        label="Progress hint when the tagged product is missing"
+                        label="Hint when the qualifying product is missing"
                         value={builder.banner_buy_x_hint}
                         onChange={(v) => update("banner_buy_x_hint", v)}
                         autoComplete="off"
                         placeholder="e.g. Add a Victoriana piece to unlock this offer"
-                        helpText="Shown under the progress bar while the cart has no product carrying the tag above."
+                        helpText={
+                          builder.trigger_type === "buy_x_get_y"
+                            ? "Shown in the side cart while the cart has no qualifying product. Leave blank to show no hint."
+                            : "Shown in the side cart and under the checkout progress bar while the cart has no qualifying product."
+                        }
                       />
                     )}
 
