@@ -393,6 +393,59 @@ const GIFT_RESOLVE_QUERY_BY_CURRENCY: Record<Currency, string> = SUPPORTED_CURRE
   {} as Record<Currency, string>,
 );
 
+// Quick-add for the hand-picked "buy X" products of a buy_x_get_y /
+// buy_x_and_min_spend offer: while none is in the cart, the progress banner
+// offers them with a variant picker so the customer can unlock the offer without
+// leaving checkout. Tag-only offers can match hundreds of products, so they keep
+// the plain message banner.
+const MAX_BUY_X_QUICK_ADD = 3;
+
+function buildBuyXResolveQuery(country: string): string {
+  return `#graphql
+    query BuyXResolve($ids: [ID!]!) @inContext(country: ${country}) {
+      nodes(ids: $ids) {
+        ... on Product {
+          id
+          title
+          featuredImage { url }
+          options { name }
+          variants(first: 100) {
+            nodes {
+              id
+              title
+              availableForSale
+              price { amount currencyCode }
+            }
+          }
+        }
+      }
+    }
+  `;
+}
+
+const BUY_X_RESOLVE_QUERY_BY_CURRENCY: Record<Currency, string> = SUPPORTED_CURRENCIES.reduce(
+  (acc, cur) => {
+    acc[cur] = buildBuyXResolveQuery(COUNTRY_BY_CURRENCY[cur]);
+    return acc;
+  },
+  {} as Record<Currency, string>,
+);
+
+type BuyXVariant = {
+  id: string;
+  title: string;
+  priceAmount: number | null;
+  priceCurrency: string | null;
+};
+
+type BuyXProduct = {
+  id: string;
+  title: string;
+  image: string | null;
+  optionLabel: string; // e.g. "Size", used to label the variant picker
+  variants: BuyXVariant[]; // purchasable variants only
+};
+
 type ResolvedGiftOption = {
   productId: string; // the raw option id as configured (string form)
   variantGid: string | null;
@@ -1348,6 +1401,87 @@ async function removeGiftIfPresent() {
     () => new Set<string>(config.buy_x_product_gids),
     [JSON.stringify(config.buy_x_product_gids)],
   );
+
+  // Hand-picked buy-X products offered as a quick-add in the progress banner.
+  const quickAddGidsKey =
+    config.trigger_type === "buy_x_get_y" || config.trigger_type === "buy_x_and_min_spend"
+      ? config.buy_x_product_gids.slice(0, MAX_BUY_X_QUICK_ADD).join(",")
+      : "";
+  const [buyXProducts, setBuyXProducts] = useState<BuyXProduct[]>([]);
+  const [buyXSelected, setBuyXSelected] = useState<Record<string, string>>({});
+  const [buyXAdding, setBuyXAdding] = useState<string | null>(null);
+  const [buyXError, setBuyXError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    const ids = quickAddGidsKey ? quickAddGidsKey.split(",") : [];
+    if (ids.length === 0) {
+      setBuyXProducts([]);
+      return;
+    }
+    (async () => {
+      try {
+        const qStr =
+          BUY_X_RESOLVE_QUERY_BY_CURRENCY[activeCurrency] || BUY_X_RESOLVE_QUERY_BY_CURRENCY.AUD;
+        const res: any = await shopify.query(qStr, { variables: { ids } });
+        if (cancelled) return;
+        const products: BuyXProduct[] = (res?.data?.nodes ?? [])
+          .filter((node: any) => node?.id && node?.title)
+          .map((node: any) => ({
+            id: String(node.id),
+            title: String(node.title),
+            image: node.featuredImage?.url || null,
+            optionLabel:
+              (node.options ?? [])
+                .map((o: any) => String(o?.name || "").trim())
+                .filter((name: string) => name && name.toLowerCase() !== "title")
+                .join(" / ") || "Option",
+            variants: (node.variants?.nodes ?? [])
+              .filter((v: any) => v?.id && v.availableForSale)
+              .map((v: any) => ({
+                id: String(v.id),
+                title: String(v.title || ""),
+                priceAmount: v.price?.amount != null ? Number(v.price.amount) : null,
+                priceCurrency: v.price?.currencyCode || null,
+              })),
+          }))
+          // Nothing purchasable = nothing to offer.
+          .filter((p: BuyXProduct) => p.variants.length > 0);
+        setBuyXProducts(products);
+      } catch (err) {
+        // The quick-add is a convenience; without it the message banner stands.
+        console.error("GWP buy-X quick-add lookup failed", err);
+        if (!cancelled) setBuyXProducts([]);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [quickAddGidsKey, activeCurrency]);
+
+  // Adds the chosen qualifying product as an ordinary cart line (no promo
+  // attributes: it is a normal purchase, not the gift). Once it lands the offer
+  // qualifies and the banner moves on to the gift step.
+  async function addBuyXProduct(product: BuyXProduct, variantId: string) {
+    if (!variantId || buyXAdding) return;
+    setBuyXAdding(product.id);
+    setBuyXError(null);
+    try {
+      const result = await shopify.applyCartLinesChange({
+        type: "addCartLine",
+        merchandiseId: variantId,
+        quantity: 1,
+      });
+      if ((result as any)?.type === "error") {
+        setBuyXError((result as any)?.message || `Could not add ${product.title}. Please try again.`);
+      }
+    } catch (err) {
+      console.error("GWP buy-X quick-add failed", err);
+      setBuyXError(`Could not add ${product.title}. Please try again.`);
+    } finally {
+      setBuyXAdding(null);
+    }
+  }
 
   // Does this variant's product count as a qualifying ("buy X") product? Either
   // it carries `tag` or it was hand-picked. Both blank = nothing qualifies.
@@ -2325,6 +2459,76 @@ const messageText = config.banner_message_before
               ) : undefined
             }
           />
+          {/* Quick-add for the hand-picked qualifying product(s): pick a variant
+              and add it here. Once it is in the cart the offer qualifies and
+              this banner is replaced by the gift step. */}
+          {!hasTaggedLine
+            ? buyXProducts.map((product) => {
+                const single = product.variants.length === 1;
+                const selectedId = single
+                  ? product.variants[0].id
+                  : buyXSelected[product.id] || "";
+                const selected = product.variants.find((v) => v.id === selectedId) || null;
+                const priced = selected || product.variants[0];
+                return (
+                  <s-box key={product.id} border="base" borderRadius="base" padding="base">
+                    <s-stack gap="small-200">
+                      <s-grid
+                        gridTemplateColumns={product.image ? "auto 1fr auto" : "1fr auto"}
+                        gap="base"
+                        alignItems="center"
+                      >
+                        {product.image ? (
+                          <s-box inlineSize="64px" maxInlineSize="64px">
+                            <s-image
+                              src={product.image}
+                              alt={product.title}
+                              inlineSize="fill"
+                              border="base"
+                              borderRadius="base"
+                            />
+                          </s-box>
+                        ) : null}
+                        <s-stack gap="none">
+                          <s-heading>{product.title.toUpperCase()}</s-heading>
+                          {priced.priceAmount != null ? (
+                            <s-text type="strong">
+                              {formatMoney(priced.priceAmount, priced.priceCurrency || activeCurrency)}
+                            </s-text>
+                          ) : null}
+                        </s-stack>
+                        <s-button
+                          variant="primary"
+                          disabled={!selected || (buyXAdding !== null && buyXAdding !== product.id)}
+                          loading={buyXAdding === product.id}
+                          onClick={() => selected && addBuyXProduct(product, selected.id)}
+                        >
+                          Add
+                        </s-button>
+                      </s-grid>
+                      {!single ? (
+                        <s-select
+                          label={product.optionLabel}
+                          value={selectedId}
+                          onChange={(event) => {
+                            const value = String((event.currentTarget as any)?.value ?? "");
+                            setBuyXSelected((prev) => ({...prev, [product.id]: value}));
+                          }}
+                        >
+                          <s-option value="">Select {product.optionLabel.toLowerCase()}</s-option>
+                          {product.variants.map((v) => (
+                            <s-option key={v.id} value={v.id}>
+                              {v.title}
+                            </s-option>
+                          ))}
+                        </s-select>
+                      ) : null}
+                    </s-stack>
+                  </s-box>
+                );
+              })
+            : null}
+          {buyXError ? <s-text tone="critical">{buyXError}</s-text> : null}
         </Section>
       ) : null}
 
