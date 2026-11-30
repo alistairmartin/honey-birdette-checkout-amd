@@ -798,8 +798,14 @@ async function buildCartOffers(admin, configs) {
     if (id.startsWith("gid://")) return [id];
     return [`gid://shopify/ProductVariant/${id}`, `gid://shopify/Product/${id}`];
   };
+  // Qualifying ("buy X") products are always product ids; their handles let the
+  // side cart link to them from the "add a qualifying product" hint.
+  const buyXGid = (id) => `gid://shopify/Product/${id}`;
   const allCandidates = Array.from(
-    new Set(eligible.flatMap((c) => giftIdsFor(c).flatMap(candidatesFor))),
+    new Set([
+      ...eligible.flatMap((c) => giftIdsFor(c).flatMap(candidatesFor)),
+      ...eligible.flatMap((c) => buyXProductIdsFromConfig(c).map(buyXGid)),
+    ]),
   );
   const nodeById = {};
   for (let i = 0; i < allCandidates.length; i += 100) {
@@ -827,6 +833,9 @@ async function buildCartOffers(admin, configs) {
         add_mode: gifts.length > 1 ? "manual" : c.add_mode === "manual" ? "manual" : "auto",
         product_tag: c.product_tag || "",
         buy_x_product_ids: buyXProductIdsFromConfig(c).map(Number),
+        buy_x_products: buyXProductIdsFromConfig(c)
+          .map((id) => ({ id: Number(id), handle: nodeById[buyXGid(id)]?.handle || "" }))
+          .filter((p) => p.handle),
         min_spend: Object.fromEntries(
           Object.entries(c)
             .filter(([k, v]) => k.startsWith("min_spend_") && k !== "min_spend_currency" && Number(v) > 0)
