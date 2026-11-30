@@ -18,10 +18,15 @@ function line(id: string, productId: string, amount: number, isGiftCard = false)
   };
 }
 
-function run(lines: any[], config: any) {
+function run(lines: any[], config: any, cartExtras: any = {}) {
   const subtotal = lines.reduce((s, l) => s + Number(l.cost.subtotalAmount.amount), 0);
   return cartLinesDiscountsGenerateRun({
-    cart: {cost: {subtotalAmount: {amount: String(subtotal), currencyCode: 'AUD'}}, lines},
+    cart: {
+      cost: {subtotalAmount: {amount: String(subtotal), currencyCode: 'AUD'}},
+      lines,
+      deliveryGroups: [],
+      ...cartExtras,
+    },
     discount: {
       discountClasses: ['PRODUCT'],
       metafield: {value: JSON.stringify({configs: [config]})},
@@ -94,9 +99,10 @@ describe('buy_x_and_min_spend', () => {
 });
 
 describe('existing triggers are unchanged', () => {
-  it('min_spend still ignores qualifying_product_ids', () => {
+  it('min_spend without a qualifying list counts the whole cart', () => {
+    const {qualifying_product_ids: _omit, ...config} = baseConfig;
     const r = run([line('b', OTHER, 300), line('g', GIFT, 50)], {
-      ...baseConfig,
+      ...config,
       trigger_type: 'min_spend',
     });
     expect(discounted(r)).toHaveLength(1);
@@ -163,5 +169,98 @@ describe('fixed amount discount type', () => {
     const result = run([line('2', GIFT, 110)], {...fixedConfig, discount_amounts: {GBP: 20}});
 
     expect(result.operations).toEqual([]);
+  });
+});
+
+describe('min_spend narrowed to qualifying products', () => {
+  const narrowed = {...baseConfig, trigger_type: 'min_spend'};
+
+  it('ignores spend on non-qualifying products', () => {
+    const r = run([line('b', OTHER, 300), line('g', GIFT, 50)], narrowed);
+    expect(r.operations).toHaveLength(0);
+  });
+
+  it('applies once qualifying spend reaches the threshold', () => {
+    const r = run([line('v', VICTORIANA, 250), line('g', GIFT, 50)], narrowed);
+    expect(discounted(r)).toHaveLength(1);
+  });
+
+  it('does not count gift cards or the gift itself', () => {
+    const r = run(
+      [line('v', VICTORIANA, 100), line('c', VICTORIANA, 200, true), line('g', GIFT, 50)],
+      narrowed,
+    );
+    expect(r.operations).toHaveLength(0);
+  });
+});
+
+describe('subscription', () => {
+  const sub = {...baseConfig, trigger_type: 'subscription', thresholds: {}};
+  const subscribed = (l: any) => ({...l, sellingPlanAllocation: {sellingPlan: {id: 'sp1'}}});
+
+  it('withholds the discount with no subscription line', () => {
+    expect(run([line('o', OTHER, 300), line('g', GIFT, 50)], sub).operations).toHaveLength(0);
+  });
+
+  it('does not count a subscription on the gift line itself', () => {
+    expect(run([subscribed(line('g', GIFT, 50))], sub).operations).toHaveLength(0);
+  });
+
+  it('applies with a subscription line in the cart', () => {
+    const r = run([subscribed(line('o', OTHER, 30)), line('g', GIFT, 50)], sub);
+    expect(discounted(r)).toHaveLength(1);
+  });
+});
+
+describe('country restriction', () => {
+  const restricted = {
+    ...baseConfig,
+    trigger_type: 'buy_x_get_y',
+    thresholds: {},
+    allowed_countries: ['AU', 'NZ'],
+  };
+  const lines = () => [line('v', VICTORIANA, 10), line('g', GIFT, 50)];
+  const shipTo = (countryCode: string) => ({
+    deliveryGroups: [{deliveryAddress: {countryCode}}],
+  });
+
+  it('applies before a delivery address is known', () => {
+    expect(discounted(run(lines(), restricted))).toHaveLength(1);
+  });
+
+  it('applies for an allowed country', () => {
+    expect(discounted(run(lines(), restricted, shipTo('NZ')))).toHaveLength(1);
+  });
+
+  it('withholds the discount for another country', () => {
+    expect(run(lines(), restricted, shipTo('US')).operations).toHaveLength(0);
+  });
+});
+
+describe('one per customer', () => {
+  const once = {
+    ...baseConfig,
+    trigger_type: 'buy_x_get_y',
+    thresholds: {},
+    redeemed_tag: 'Redeemed_Holiday_Bag',
+  };
+  const lines = () => [line('v', VICTORIANA, 10), line('g', GIFT, 50)];
+  const customer = (value: string) => ({
+    buyerIdentity: {customer: {tagsMetafield: {value}}},
+  });
+
+  it('applies for a guest or a customer without the tag', () => {
+    expect(discounted(run(lines(), once))).toHaveLength(1);
+    expect(discounted(run(lines(), once, customer('["vip"]')))).toHaveLength(1);
+  });
+
+  it('withholds the discount when the tag is present (JSON list)', () => {
+    const r = run(lines(), once, customer('["vip","redeemed_holiday_bag"]'));
+    expect(r.operations).toHaveLength(0);
+  });
+
+  it('withholds the discount when the tag is present (delimited string)', () => {
+    const r = run(lines(), once, customer('vip, redeemed_holiday_bag'));
+    expect(r.operations).toHaveLength(0);
   });
 });

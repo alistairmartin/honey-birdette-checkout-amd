@@ -19,6 +19,7 @@ import {
   CART_METAFIELD_KEY,
   CART_METAFIELD_NAMESPACE,
   buyXProductIdsFromConfig,
+  minSpendNarrowsToQualifying,
   FUNCTION_METAFIELD_KEY,
   FUNCTION_METAFIELD_NAMESPACE,
   SHOP_METAFIELD_KEY,
@@ -480,13 +481,26 @@ async function resolveQualifyingProductIds(admin, productTag) {
 }
 
 // The qualifying-product ids a config's function payload needs, or [] when its
-// trigger doesn't gate on a tagged product.
+// trigger doesn't gate on qualifying products.
 async function qualifyingProductIdsFor(admin, config) {
   const trigger = String(config?.trigger_type || "");
-  if (trigger !== "buy_x_and_min_spend" && trigger !== "buy_x_get_y") return [];
+  const narrowedMinSpend = minSpendNarrowsToQualifying(config);
+  if (trigger !== "buy_x_and_min_spend" && trigger !== "buy_x_get_y" && !narrowedMinSpend) {
+    return [];
+  }
   // Tagged products plus any hand-picked ones (either qualifies).
   const tagged = await resolveQualifyingProductIds(admin, config?.product_tag);
   const picked = buyXProductIdsFromConfig(config).map((id) => `gid://shopify/Product/${id}`);
+  // A narrowed min_spend with a tag that failed to resolve, or one so broad the
+  // list was truncated, would under-count real spend and withhold the gift from
+  // carts that earned it. Leave those ungated (whole-cart spend, as before).
+  if (
+    narrowedMinSpend &&
+    String(config?.product_tag || "").trim() &&
+    (tagged.length === 0 || tagged.length >= MAX_QUALIFYING_PRODUCTS)
+  ) {
+    return [];
+  }
   return Array.from(new Set([...tagged, ...picked]));
 }
 

@@ -8,6 +8,7 @@ query CartValidationsGenerateRunInput {
     }
     lines {
       merchandise {
+        __typename
         ... on ProductVariant {
           product {
             productType

@@ -6,9 +6,26 @@ query CartInput {
         currencyCode
       }
     }
+    buyerIdentity {
+      customer {
+        tagsMetafield: metafield(namespace: "custom", key: "tags") {
+          value
+        }
+      }
+    }
+    deliveryGroups {
+      deliveryAddress {
+        countryCode
+      }
+    }
     lines {
       id
       quantity
+      sellingPlanAllocation {
+        sellingPlan {
+          id
+        }
+      }
       cost {
         subtotalAmount {
           amount

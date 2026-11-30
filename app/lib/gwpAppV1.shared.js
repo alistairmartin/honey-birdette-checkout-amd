@@ -106,6 +106,56 @@ export function buyXProductIdsFromConfig(config) {
   return Array.from(new Set(ids));
 }
 
+// Does a min_spend config narrow its spend to qualifying products (a tag and/or
+// hand-picked products)? Mirrors the checkout extension's `narrowSpend`.
+export function minSpendNarrowsToQualifying(config) {
+  if (String(config?.trigger_type || "min_spend") !== "min_spend") return false;
+  return (
+    Boolean(String(config?.product_tag || "").trim()) ||
+    buyXProductIdsFromConfig(config).length > 0
+  );
+}
+
+// Country names the checkout extension also accepts in `shipping_countries`.
+const COUNTRY_NAME_TO_ISO2 = {
+  australia: "AU",
+  "new zealand": "NZ",
+  "united states": "US",
+  "united kingdom": "GB",
+};
+
+// Resolve a config's `shipping_countries` ("AU,NZ", "Australia", "all", ...) to
+// ISO codes for the discount function. Returns [] when the offer is unrestricted
+// OR when any token can't be resolved to a code here (the "EU" market token, an
+// unmapped country name): a partial list would wrongly withhold the gift, so
+// those offers stay gated by the checkout extension only.
+export function allowedCountryCodesFromConfig(config) {
+  const tokens = String(config?.shipping_countries || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const codes = [];
+  for (const raw of tokens) {
+    const up = raw.toUpperCase();
+    if (up === "ALL") return [];
+    if (up === "EU") return [];
+    const code = /^[A-Z]{2}$/.test(up) ? up : COUNTRY_NAME_TO_ISO2[raw.toLowerCase()];
+    if (!code) return [];
+    if (!codes.includes(code)) codes.push(code);
+  }
+  return codes;
+}
+
+// The customer tag that marks a one_per_customer offer as redeemed, or "".
+// Same resolution as the checkout extension's normalizeConfig.
+export function redeemedTagFromConfig(config) {
+  const tag = String(config?.customer_redeemed_tag || "").trim();
+  const type = String(
+    config?.redemption_type || (tag ? "one_per_customer" : "one_per_order"),
+  ).toLowerCase();
+  return type === "one_per_customer" ? tag : "";
+}
+
 // Metafield wiring.
 export const SHOP_METAFIELD_NAMESPACE = "$app:gift-with-purchase";
 export const SHOP_METAFIELD_KEY = "configs";
@@ -151,8 +201,8 @@ export function thresholdsFromConfig(config) {
 // slim shape the discount function needs. The function only cares about whether
 // to discount the gift line and by how much, so it gets the gift product/variant,
 // a per-currency threshold map (for min_spend), the trigger type, and the
-// percentage. Eligibility beyond the subtotal gate is enforced by the extension,
-// which only adds the gift line when the offer actually qualifies.
+// percentage, plus the qualifying products, allowed countries and redeemed tag
+// it needs to enforce the offer's rules itself.
 export function buildFunctionConfigs(rawConfigs) {
   return (Array.isArray(rawConfigs) ? rawConfigs : [])
     .filter((c) => c && typeof c === "object" && c.enabled !== false)
@@ -193,9 +243,9 @@ function collectGiftTargets(c) {
 //
 // `qualifyingProductIds` is the config's `product_tag` already resolved to Product
 // gids by the caller (see resolveQualifyingProductIds in gwpAppV1.server.js). The
-// buy_x_get_y and buy_x_and_min_spend triggers use it: the function can't read
-// product tags, so it needs the ids to enforce the "buy X" half of the trigger
-// itself.
+// buy_x_get_y and buy_x_and_min_spend triggers use it for the "buy X" half, and
+// a min_spend that narrows its spend uses it to count only qualifying lines: the
+// function can't read product tags, so it needs the ids to enforce these itself.
 export function buildFunctionConfig(c, qualifyingProductIds = []) {
   if (!c || typeof c !== "object") return null;
   const { productIds, variantIds } = collectGiftTargets(c);
@@ -203,6 +253,9 @@ export function buildFunctionConfig(c, qualifyingProductIds = []) {
   const pct = Number(c.discount_percentage);
   const trigger_type = String(c.trigger_type || "min_spend");
   const discount_type = normalizeDiscountType(c.discount_type);
+  const qualifyingIds = Array.isArray(qualifyingProductIds) ? qualifyingProductIds : [];
+  const allowedCountries = allowedCountryCodesFromConfig(c);
+  const redeemedTag = redeemedTagFromConfig(c);
   return {
     enabled: true,
     trigger_type,
@@ -210,13 +263,16 @@ export function buildFunctionConfig(c, qualifyingProductIds = []) {
     ...(discount_type === "fixed_amount"
       ? { discount_amounts: discountAmountsFromConfig(c) }
       : {}),
+    // Buy-X triggers always carry the list (empty = fail closed). A narrowed
+    // min_spend carries it only when it resolved to something; without it the
+    // function counts the whole cart, as it always has.
     ...(trigger_type === "buy_x_and_min_spend" || trigger_type === "buy_x_get_y"
-      ? {
-          qualifying_product_ids: Array.isArray(qualifyingProductIds)
-            ? qualifyingProductIds
-            : [],
-        }
-      : {}),
+      ? { qualifying_product_ids: qualifyingIds }
+      : minSpendNarrowsToQualifying(c) && qualifyingIds.length > 0
+        ? { qualifying_product_ids: qualifyingIds }
+        : {}),
+    ...(allowedCountries.length ? { allowed_countries: allowedCountries } : {}),
+    ...(redeemedTag ? { redeemed_tag: redeemedTag } : {}),
     discount_percentage:
       Number.isFinite(pct) && pct > 0 && pct <= 100
         ? pct

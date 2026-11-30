@@ -10,10 +10,9 @@ import {
 interface OfferConfig {
   enabled?: boolean;
   // "min_spend" | "subscription" | "buy_x_get_y" | "buy_x_and_min_spend".
-  // min_spend and buy_x_and_min_spend are gated on subtotal here. The "buy X"
-  // half of buy_x_get_y and buy_x_and_min_spend is gated here too, via
-  // `qualifying_product_ids`. subscription is gated by the checkout extension,
-  // which only adds the gift line when the offer qualifies.
+  // Every trigger is enforced here, not only in the checkout extension: the gift
+  // product can reach the cart from its product page or the cart drawer, so the
+  // function must never assume the extension vetted the cart.
   trigger_type?: string;
   // "percentage" (default) or "fixed_amount".
   discount_type?: string;
@@ -30,7 +29,14 @@ interface OfferConfig {
   // hand-picked products) to Product gids on every sync, because functions can't
   // read product tags from the cart. An empty list fails the gate closed - see
   // the trigger check below.
+  // min_spend: present only when the offer narrows its spend to qualifying
+  // products; then only those lines count toward the threshold.
   qualifying_product_ids?: string[];
+  // ISO country codes the gift ships to. Present only when the offer is
+  // restricted; a known delivery country outside the list gets no discount.
+  allowed_countries?: string[];
+  // one_per_customer only: the customer tag that marks the offer as redeemed.
+  redeemed_tag?: string;
   // The gift product. Any variant of this product in the cart is discounted.
   // Kept for backward-compat with older configs; `productIds` is the full set.
   productId?: string | null;
@@ -45,6 +51,23 @@ interface OfferConfig {
 
 // The discount metafield holds { configs: [...] }. Tolerate a bare array or a
 // single object too, so older/hand-edited values still parse.
+// Tags from the customer's `custom.tags` metafield, lowercased. Mirrors the
+// checkout extension: a JSON array, or a comma/space delimited string.
+function parseCustomerTags(raw: string | null | undefined): string[] {
+  const value = String(raw ?? '').trim();
+  if (!value) return [];
+  let list: string[] | null = null;
+  try {
+    const parsed = JSON.parse(value);
+    if (Array.isArray(parsed)) list = parsed.map((v) => String(v));
+  } catch {
+    list = null;
+  }
+  return (list ?? value.split(/[\s,]+/))
+    .map((tag) => tag.trim().toLowerCase())
+    .filter(Boolean);
+}
+
 function parseConfigs(raw: string | undefined): OfferConfig[] {
   if (!raw) return [];
   let payload: unknown;
@@ -103,6 +126,16 @@ export function cartLinesDiscountsGenerateRun(
     return noOps;
   }
 
+  // Tags of the identified customer (empty for guests), for one_per_customer.
+  const customerTags = new Set(
+    parseCustomerTags(input.cart.buyerIdentity?.customer?.tagsMetafield?.value),
+  );
+
+  // Delivery countries known so far. Empty before an address is entered.
+  const deliveryCountries = (input.cart.deliveryGroups ?? [])
+    .map((group) => String(group.deliveryAddress?.countryCode || '').toUpperCase())
+    .filter(Boolean);
+
   const candidates: Array<{
     message: string;
     targets: Array<{cartLine: {id: string; quantity?: number}}>;
@@ -149,8 +182,36 @@ export function cartLinesDiscountsGenerateRun(
       );
     });
     if (!giftLines.length) continue;
+    const giftLineIds = new Set(giftLines.map((line) => line.id));
 
     const trigger = String(config.trigger_type || 'min_spend');
+
+    // one_per_customer: a customer already carrying the redeemed tag gets no
+    // discount. Guests have no tags here; the checkout extension's email lookup
+    // remains the only check for them.
+    const redeemedTag = String(config.redeemed_tag || '').trim().toLowerCase();
+    if (redeemedTag && customerTags.has(redeemedTag)) continue;
+
+    // Country restriction: once a delivery country is known it must be allowed.
+    // With no address yet (cart stage) the discount still shows.
+    const allowedCountries = Array.isArray(config.allowed_countries)
+      ? config.allowed_countries.map((code) => String(code).toUpperCase())
+      : [];
+    if (
+      allowedCountries.length > 0 &&
+      deliveryCountries.length > 0 &&
+      !deliveryCountries.some((code) => allowedCountries.includes(code))
+    ) {
+      continue;
+    }
+
+    // subscription: the cart must hold a non-gift line bought on a selling plan.
+    if (trigger === 'subscription') {
+      const hasSubscriptionLine = input.cart.lines.some(
+        (line) => !giftLineIds.has(line.id) && Boolean(line.sellingPlanAllocation),
+      );
+      if (!hasSubscriptionLine) continue;
+    }
 
     // "Buy X" half of buy_x_get_y and buy_x_and_min_spend: the cart must hold at
     // least one non-gift line whose product is in the resolved qualifying set.
@@ -176,7 +237,6 @@ export function cartLinesDiscountsGenerateRun(
           : [],
       );
       if (qualifyingIds.size === 0) continue;
-      const giftLineIds = new Set(giftLines.map((line) => line.id));
       const hasQualifyingLine = input.cart.lines.some((line) => {
         if (giftLineIds.has(line.id)) return false;
         const merchandise = line.merchandise;
@@ -201,7 +261,20 @@ export function cartLinesDiscountsGenerateRun(
         const amt = Number(line.cost?.subtotalAmount?.amount || 0);
         return sum + (Number.isFinite(amt) ? amt : 0);
       }, 0);
-      const eligibleSpend = qualifyingSubtotal - giftLinesTotal;
+      let eligibleSpend = qualifyingSubtotal - giftLinesTotal;
+      // min_spend narrowed to qualifying products: only those lines count.
+      if (trigger === 'min_spend' && Array.isArray(config.qualifying_product_ids)) {
+        const spendIds = new Set(config.qualifying_product_ids);
+        eligibleSpend = input.cart.lines.reduce((sum, line) => {
+          if (giftLineIds.has(line.id)) return sum;
+          const merchandise = line.merchandise;
+          if (!('product' in merchandise) || !merchandise.product?.id) return sum;
+          if (merchandise.product.isGiftCard) return sum;
+          if (!spendIds.has(merchandise.product.id)) return sum;
+          const amt = Number(line.cost?.subtotalAmount?.amount || 0);
+          return sum + (Number.isFinite(amt) ? amt : 0);
+        }, 0);
+      }
       if (!Number.isFinite(eligibleSpend) || eligibleSpend < threshold) continue;
     }
 
