@@ -81,6 +81,10 @@ function t(key, replacements) {
   return shopify.i18n.translate(key, replacements);
 }
 
+function setting(settings, key) {
+  return typeof settings[key] === "string" ? settings[key].trim() : "";
+}
+
 // Perk amounts differ by region. Each store sets its own in the app admin
 // (/app/loyalty/benefits); they arrive with the loyalty messages, defaults
 // already filled in. Until then, or if that call fails, the currency default
