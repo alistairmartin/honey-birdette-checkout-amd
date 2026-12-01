@@ -47,6 +47,9 @@ import {
   discountAmountsFromConfig,
   TRIGGER_TYPES,
   triggerUsesMinSpend,
+  PER_QUALIFYING_ITEM,
+  isPerQualifyingItem,
+  triggerSupportsPerQualifyingItem,
 } from "../lib/gwpAppV1.shared";
 import { LOYALTY_TIERS, isLoyaltyConfig, isTierGatedConfig, suggestRedeemedTag } from "../lib/loyalty.shared";
 
@@ -597,7 +600,13 @@ function buildConfig(state) {
     enabled: state.enabled,
     mode: state.mode,
     trigger_type: state.trigger_type,
-    redemption_type: state.redemption_type,
+    // "One per qualifying item" only exists for the buy-X triggers; any other
+    // trigger falls back to one per order.
+    redemption_type:
+      state.redemption_type === PER_QUALIFYING_ITEM &&
+      !triggerSupportsPerQualifyingItem(state.trigger_type)
+        ? "one_per_order"
+        : state.redemption_type,
     show_banners: state.show_banners,
     show_success_banner: state.show_success_banner,
     add_mode: state.add_mode === "manual" ? "manual" : "auto",
@@ -750,9 +759,10 @@ function buildConfig(state) {
 }
 
 function builderFromConfig(c) {
-  const redemption_type =
-    String(c.redemption_type ?? (c.customer_redeemed_tag ? "one_per_customer" : "one_per_order")) ===
-    "one_per_customer"
+  const redemption_type = isPerQualifyingItem(c)
+    ? PER_QUALIFYING_ITEM
+    : String(c.redemption_type ?? (c.customer_redeemed_tag ? "one_per_customer" : "one_per_order")) ===
+        "one_per_customer"
       ? "one_per_customer"
       : "one_per_order";
   const min_spend = SUPPORTED_CURRENCIES.reduce((acc, code) => {
@@ -1003,7 +1013,9 @@ function summarizeConfig(c, { productInfo = {}, extraTitles = {}, segments = [] 
             ? ` (tracked via the **"${c.customer_redeemed_tag}"** customer tag)`
             : ""
         }.`
-      : "**Redemption:** one per **order** (no cross-order limit).") + capText,
+      : isPerQualifyingItem(c)
+        ? "**Redemption:** one gift per **qualifying item** in the cart (5 qualifying items = 5 discounted gifts, no cross-order limit)."
+        : "**Redemption:** one per **order** (no cross-order limit).") + capText,
   );
 
   if (isTierGatedConfig(c)) {
@@ -2138,10 +2150,28 @@ export default function GiftWithPurchasePage() {
                         options={[
                           { label: "One per order", value: "one_per_order" },
                           { label: "One per customer", value: "one_per_customer" },
+                          ...(triggerSupportsPerQualifyingItem(builder.trigger_type)
+                            ? [
+                                {
+                                  label: "One per qualifying item (multiple per order)",
+                                  value: PER_QUALIFYING_ITEM,
+                                },
+                              ]
+                            : []),
                         ]}
-                        value={builder.redemption_type}
+                        value={
+                          builder.redemption_type === PER_QUALIFYING_ITEM &&
+                          !triggerSupportsPerQualifyingItem(builder.trigger_type)
+                            ? "one_per_order"
+                            : builder.redemption_type
+                        }
                         onChange={(v) => update("redemption_type", v)}
-                        helpText="One per order: no cross-order check. One per customer: limited once ever via a customer tag."
+                        helpText={
+                          builder.redemption_type === PER_QUALIFYING_ITEM &&
+                          triggerSupportsPerQualifyingItem(builder.trigger_type)
+                            ? "One per qualifying item: each qualifying product in the cart discounts one gift (5 qualifying items = 5 discounted gifts). Checkout adds the first gift; the customer adds any more themselves."
+                            : "One per order: no cross-order check. One per customer: limited once ever via a customer tag."
+                        }
                       />
                     )}
                     {showRedeemedTag && (

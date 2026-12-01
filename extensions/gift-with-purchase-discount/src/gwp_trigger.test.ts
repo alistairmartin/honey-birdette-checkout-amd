@@ -264,3 +264,76 @@ describe('one per customer', () => {
     expect(r.operations).toHaveLength(0);
   });
 });
+
+describe('per_qualifying_item', () => {
+  const perItem = {
+    enabled: true,
+    trigger_type: 'buy_x_get_y',
+    discount_percentage: 50,
+    productIds: [GIFT],
+    qualifying_product_ids: [VICTORIANA],
+    per_qualifying_item: true,
+  };
+  const qty = (l: any, quantity: number) => ({
+    ...l,
+    quantity,
+    cost: {subtotalAmount: {amount: String(Number(l.cost.subtotalAmount.amount) * quantity)}},
+  });
+  const targets = (r: any) =>
+    discounted(r).flatMap((c: any) => c.targets.map((t: any) => t.cartLine));
+
+  it('discounts one gift per qualifying unit', () => {
+    const r = run([qty(line('a', VICTORIANA, 60), 5), qty(line('g', GIFT, 50), 5)], perItem);
+    expect(targets(r)).toEqual([{id: 'g', quantity: 5}]);
+  });
+
+  it('caps the discounted gifts at the number of qualifying units', () => {
+    const r = run([qty(line('a', VICTORIANA, 60), 2), qty(line('g', GIFT, 50), 5)], perItem);
+    expect(targets(r)).toEqual([{id: 'g', quantity: 2}]);
+  });
+
+  it('counts qualifying units across lines and spreads over gift lines', () => {
+    const r = run(
+      [
+        line('a', VICTORIANA, 60),
+        qty(line('b', VICTORIANA, 70), 2),
+        line('g1', GIFT, 40),
+        qty(line('g2', GIFT, 50), 3),
+      ],
+      perItem,
+    );
+    expect(targets(r)).toEqual([{id: 'g2', quantity: 3}]);
+    const r2 = run(
+      [qty(line('a', VICTORIANA, 60), 3), qty(line('g1', GIFT, 40), 2), line('g2', GIFT, 50)],
+      perItem,
+    );
+    expect(targets(r2)).toEqual([
+      {id: 'g2', quantity: 1},
+      {id: 'g1', quantity: 2},
+    ]);
+  });
+
+  it('gives nothing without a qualifying product', () => {
+    const r = run([line('b', OTHER, 300), qty(line('g', GIFT, 50), 2)], perItem);
+    expect(discounted(r)).toHaveLength(0);
+  });
+
+  it('stays one per order when the flag is off', () => {
+    const r = run(
+      [qty(line('a', VICTORIANA, 60), 5), qty(line('g', GIFT, 50), 5)],
+      {...perItem, per_qualifying_item: false},
+    );
+    expect(targets(r)).toEqual([{id: 'g', quantity: 1}]);
+  });
+
+  it('takes a fixed amount off each discounted gift', () => {
+    const r = run([qty(line('a', VICTORIANA, 60), 3), qty(line('g', GIFT, 50), 3)], {
+      ...perItem,
+      discount_type: 'fixed_amount',
+      discount_amounts: {AUD: 30},
+    });
+    expect(discounted(r)).toHaveLength(1);
+    expect(discounted(r)[0].targets[0].cartLine).toEqual({id: 'g', quantity: 3});
+    expect(discounted(r)[0].value.fixedAmount).toEqual({amount: '30.00', appliesToEachItem: true});
+  });
+});

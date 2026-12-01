@@ -37,6 +37,9 @@ interface OfferConfig {
   allowed_countries?: string[];
   // one_per_customer only: the customer tag that marks the offer as redeemed.
   redeemed_tag?: string;
+  // Buy-X triggers only: discount one gift unit per qualifying unit in the
+  // cart (5 bras = 5 discounted chains) instead of one gift per order.
+  per_qualifying_item?: boolean;
   // The gift product. Any variant of this product in the cart is discounted.
   // Kept for backward-compat with older configs; `productIds` is the full set.
   productId?: string | null;
@@ -183,6 +186,9 @@ export function cartLinesDiscountsGenerateRun(
     });
     if (!giftLines.length) continue;
     const giftLineIds = new Set(giftLines.map((line) => line.id));
+    // How many gift units this offer discounts. One per order unless the offer
+    // is per-qualifying-item, in which case the buy-X gate below raises it.
+    let giftAllowance = 1;
 
     const trigger = String(config.trigger_type || 'min_spend');
 
@@ -237,16 +243,21 @@ export function cartLinesDiscountsGenerateRun(
           : [],
       );
       if (qualifyingIds.size === 0) continue;
-      const hasQualifyingLine = input.cart.lines.some((line) => {
-        if (giftLineIds.has(line.id)) return false;
+      // Units of qualifying product in the cart (gift lines never count).
+      const qualifyingUnits = input.cart.lines.reduce((sum, line) => {
+        if (giftLineIds.has(line.id)) return sum;
         const merchandise = line.merchandise;
-        return Boolean(
+        const qualifies = Boolean(
           'product' in merchandise &&
             merchandise.product?.id &&
             qualifyingIds.has(merchandise.product.id),
         );
-      });
-      if (!hasQualifyingLine) continue;
+        if (!qualifies) return sum;
+        const qty = Math.floor(Number(line.quantity || 1)) || 1;
+        return sum + Math.max(1, qty);
+      }, 0);
+      if (qualifyingUnits < 1) continue;
+      if (config.per_qualifying_item === true) giftAllowance = qualifyingUnits;
     }
 
     // Spend-gated offers check the per-currency subtotal threshold. If there is
@@ -278,36 +289,52 @@ export function cartLinesDiscountsGenerateRun(
       if (!Number.isFinite(eligibleSpend) || eligibleSpend < threshold) continue;
     }
 
-    // Discount only ONE unit of the gift, even if the customer added several
-    // (or added more than one gift option). Pick the highest unit-price gift
-    // line so they get the best value on the single discounted item.
-    let bestLine = giftLines[0];
-    let bestUnit = -Infinity;
-    for (const line of giftLines) {
-      const sub = Number(line.cost?.subtotalAmount?.amount || 0);
-      const qty = Number(line.quantity || 1) || 1;
-      const unit = sub / qty;
-      if (Number.isFinite(unit) && unit > bestUnit) {
-        bestUnit = unit;
-        bestLine = line;
-      }
+    // Discount up to `giftAllowance` gift units (one per order by default, one
+    // per qualifying unit for per-qualifying-item offers), even if the customer
+    // added more. Highest unit-price gift lines go first so they get the best
+    // value on the discounted items.
+    const rankedGifts = giftLines
+      .map((line) => {
+        const sub = Number(line.cost?.subtotalAmount?.amount || 0);
+        const qty = Math.max(1, Math.floor(Number(line.quantity || 1)) || 1);
+        const unit = sub / qty;
+        return {line, qty, unit: Number.isFinite(unit) ? unit : -Infinity};
+      })
+      .sort((a, b) => b.unit - a.unit);
+    const picks: Array<{id: string; quantity: number; unit: number}> = [];
+    let remaining = giftAllowance;
+    for (const gift of rankedGifts) {
+      if (remaining < 1) break;
+      const quantity = Math.min(gift.qty, remaining);
+      picks.push({id: gift.line.id, quantity, unit: gift.unit});
+      remaining -= quantity;
     }
 
     if (fixed) {
-      // Never take more off than one unit of the gift costs.
-      const amount = Number.isFinite(bestUnit) && bestUnit > 0
-        ? Math.min(fixedAmount, bestUnit)
-        : fixedAmount;
-      candidates.push({
-        message: config.message || `${amount} off`,
-        targets: [{cartLine: {id: bestLine.id, quantity: 1}}],
-        // Decimal input: the amount in the cart's currency, as a string.
-        value: {fixedAmount: {amount: amount.toFixed(2), appliesToEachItem: false}},
-      });
+      // One candidate per gift line, so each is capped at its own unit price:
+      // never take more off than one unit of the gift costs.
+      for (const pick of picks) {
+        const amount = pick.unit > 0 ? Math.min(fixedAmount, pick.unit) : fixedAmount;
+        candidates.push({
+          message: config.message || `${amount} off`,
+          targets: [{cartLine: {id: pick.id, quantity: pick.quantity}}],
+          // Decimal input: the amount in the cart's currency, as a string. A
+          // single unit keeps the original whole-line form; several units take
+          // the amount off each one.
+          value: {
+            fixedAmount: {
+              amount: amount.toFixed(2),
+              appliesToEachItem: pick.quantity > 1,
+            },
+          },
+        });
+      }
     } else {
       candidates.push({
         message: config.message || `${percentage}% off`,
-        targets: [{cartLine: {id: bestLine.id, quantity: 1}}],
+        targets: picks.map((pick) => ({
+          cartLine: {id: pick.id, quantity: pick.quantity},
+        })),
         value: {percentage: {value: percentage}},
       });
     }

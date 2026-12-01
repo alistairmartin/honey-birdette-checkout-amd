@@ -14,7 +14,6 @@ import {
   useSettings,
   useShippingAddress,
   useTranslate,
-  useLocalizationMarket,
   useDiscountAllocations,
 } from '@shopify/ui-extensions/checkout/preact';
 
@@ -278,21 +277,25 @@ const COUNTRY_NAME_TO_ISO2: Record<string, string> = {
   // add more if you need later
 };
 
-// Shopify Market ID for the EU market. The optional "EU" token in a config's
-// shipping_countries list qualifies a shopper only when this is their market.
-// Set this to Honey Birdette's EU market id if you use the "EU" token; otherwise
-// use plain ISO country codes (e.g. DE,FR,IE) and this can stay unused.
-const EU_MARKET_ID = "";
+// The optional "EU" token in a config's shipping_countries list qualifies a
+// shopper whose shipping country is one of the 27 EU member states. This is
+// matched on the shipping address, not on the Shopify Market: market ids and
+// handles are no longer stable identifiers (localization.market is deprecated).
+// Non-EU European countries (GB, CH, NO, ...) need their own ISO code.
+const EU_COUNTRY_CODES = [
+  "AT", "BE", "BG", "HR", "CY", "CZ", "DK", "EE", "FI", "FR", "DE", "GR", "HU", "IE",
+  "IT", "LV", "LT", "LU", "MT", "NL", "PL", "PT", "RO", "SK", "SI", "ES", "SE",
+];
 
 type AllowedCountries = {
   names: string[]; // free-text tokens that weren't a 2-letter code or EU
   iso2: string[]; // direct ISO2 codes, plus codes mapped from known names
-  wantsEU: boolean; // "EU" token present -> match the EU market
+  wantsEU: boolean; // "EU" token present -> match any EU member state
   all: boolean; // "all" token present -> everyone qualifies
 };
 
 // Accepts a comma-separated mix of ISO2 codes (AU, NZ, US, GB), country names
-// (Australia, New Zealand), the special token "EU" (EU market), and "all".
+// (Australia, New Zealand), the special token "EU" (EU member states), and "all".
 function parseAllowedCountries(input: string | undefined | null): AllowedCountries {
   const result: AllowedCountries = { names: [], iso2: [], wantsEU: false, all: false };
   if (!input) return result;
@@ -585,8 +588,6 @@ function GiftOffer({config: rawConfig, storeTimeZone}: {config: any; storeTimeZo
   // parent. Banner visibility is per-config; only the debug toggle is global.
   const {show_testing_information} = useSettings();
 
-  // Localization hooks: use Market (handle/id) for overrides.
-  const market = useLocalizationMarket();
   // MIGRATION NOTE (2026-04): the React version read
   // `useApi().localization.currency.isoCode`. `localization.currency` was a
   // subscribable there (the value lived on `.current`), so that expression was
@@ -599,13 +600,6 @@ function GiftOffer({config: rawConfig, storeTimeZone}: {config: any; storeTimeZo
   const checkoutCurrencyIso = String(shopify.localization?.currency?.value?.isoCode || "");
   const detectedCurrencyIso = "";
 
-  // Normalize Market ID (Shopify returns a GID e.g. gid://shopify/Market/4720590982)
-  const marketIdRaw = String(market?.id || "");
-  const marketIdNumeric = marketIdRaw.split("/").pop() || marketIdRaw;
-
-  // Currency is taken from the buyer's checkout currency (apiLocalization), not
-  // from a hardcoded Market-ID map. marketIdNumeric is still used below only for
-  // the "EU" shipping-country token.
 
 const config = useMemo(() => {
   const cfg = (rawConfig && typeof rawConfig === "object" ? rawConfig : {}) as any;
@@ -1344,10 +1338,10 @@ async function removeGiftIfPresent() {
     // If we didn't have a mapping, also try matching names case-insensitively.
     const name = String((shippingAddress as any)?.country || "").toLowerCase();
     if (name && allowedCountryNames.map((n) => n.toLowerCase()).includes(name)) return true;
-    // "EU" qualifies when the shopper is on the EU market.
-    if (allowedCountries.wantsEU && marketIdNumeric === EU_MARKET_ID) return true;
+    // "EU" qualifies when the shopper ships to an EU member state.
+    if (allowedCountries.wantsEU && code && EU_COUNTRY_CODES.includes(code)) return true;
     return false;
-  }, [shippingAddress, allowedIso2, allowedCountryNames, allowedCountries.all, allowedCountries.wantsEU, marketIdNumeric]);
+  }, [shippingAddress, allowedIso2, allowedCountryNames, allowedCountries.all, allowedCountries.wantsEU]);
 
   const [banner, setBanner] = useState<null | {status: "success" | "warning" | "critical" | "info"; message: string; code?: "sold_out" | "region" | "redeemed" | "generic"}>(null);
 
@@ -2794,7 +2788,7 @@ const messageText = config.banner_message_before
             <DebugGroup title="Environment">
               <DebugRow label="Mode" value={config.mode} />
               <DebugRow label="Config ID" value={config.config_id || "-"} />
-              <DebugRow label="Market" value={`${market?.handle || "-"} (${String(market?.id || "-")})`} />
+              <DebugRow label="Shipping country" value={String(shippingAddress?.countryCode || "-")} />
               <DebugRow
                 label="Currency"
                 value={`active ${activeCurrency} | checkout ${checkoutCurrencyIso || "-"} | detected ${detectedCurrencyIso || "-"}`}

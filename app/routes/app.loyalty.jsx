@@ -6,6 +6,7 @@ import { Box, Card, Tabs } from "@shopify/polaris";
 
 const TABS = [
   { id: "messaging", content: "Loyalty messaging", path: "/app/loyalty/messaging" },
+  { id: "benefits", content: "Tier benefits", path: "/app/loyalty/benefits" },
   { id: "exclusives", content: "Loyalty exclusives", path: "/app/loyalty/exclusives" },
   { id: "tier-sync", content: "Tier sync", path: "/app/loyalty/tier-sync" },
   { id: "order-tags", content: "Order tags", path: "/app/loyalty/order-tags" },

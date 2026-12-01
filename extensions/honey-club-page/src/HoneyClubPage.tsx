@@ -45,7 +45,8 @@ const IMAGES = {
 
 // The tiers as described on /pages/the-honey-club. Spend thresholds come from
 // Omneo (status.tiers) when available; `fallbackMin` is the AU site's numbers,
-// only used for AUD. Perk amounts are formatted in the store's currency.
+// only used for AUD. Perk amounts here are the AU ones (see perkAmount for the
+// per-region overrides) and are formatted in the store's currency.
 const TIERS = [
   {
     key: "gold",
@@ -80,8 +81,29 @@ function t(key, replacements) {
   return shopify.i18n.translate(key, replacements);
 }
 
-function setting(settings, key) {
-  return typeof settings[key] === "string" ? settings[key].trim() : "";
+// Perk amounts differ by region. Each store sets its own in the app admin
+// (/app/loyalty/benefits); they arrive with the loyalty messages, defaults
+// already filled in. Until then, or if that call fails, the currency default
+// applies, then the AU amount in TIERS.
+const PERK_BENEFITS = {
+  perkFirstPurchase: "firstPurchaseAmount",
+  perkBirthday: "birthdayVoucherAmount",
+  perkBirthdayGift: "birthdayVoucherAmount",
+  perkShippingGold: "goldShippingMinimum",
+};
+
+// Keep in sync with CURRENCY_DEFAULTS in app/lib/tierBenefits.shared.js.
+const PERK_CURRENCY_DEFAULTS = {
+  USD: { perkShippingGold: 200 },
+};
+
+// Module-level like currentShop; set just before the state update that re-renders.
+let storeBenefits = null;
+
+function perkAmount(key, fallback, currency) {
+  const saved = Number(storeBenefits?.[PERK_BENEFITS[key]] ?? NaN);
+  if (Number.isFinite(saved) && saved >= 0) return saved;
+  return PERK_CURRENCY_DEFAULTS[currency]?.[key] ?? fallback;
 }
 
 // Whole amounts drop the cents ("A$300"). The minimum must be lowered with the
@@ -144,6 +166,8 @@ function joinUrl() {
 function HoneyClubPage() {
   // undefined = loading, null = failed, object = loaded.
   const [status, setStatus] = useState(undefined);
+  // Bumped when the store's tier benefit amounts arrive (see storeBenefits).
+  const [, setBenefitsVersion] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -181,7 +205,7 @@ function HoneyClubPage() {
       <s-stack gap="base">
         <s-image src={heroUrl} alt={heroAlt} aspectRatio="3" objectFit="cover" borderRadius="base" />
 
-        <LoyaltyMessages status={status} />
+        <LoyaltyMessages status={status} onLoaded={() => setBenefitsVersion((v) => v + 1)} />
 
         <Status status={status} currency={currency} />
 
@@ -203,7 +227,7 @@ function HoneyClubPage() {
 // Banners edited in the app admin (/app/loyalty-messaging), per store. Filtered
 // here by date (customer's local time, inclusive) and audience. Member-only and
 // non-member-only messages wait until the Honey Club status is known.
-function LoyaltyMessages({ status }) {
+function LoyaltyMessages({ status, onLoaded }) {
   const [messages, setMessages] = useState([]);
 
   useEffect(() => {
@@ -216,7 +240,11 @@ function LoyaltyMessages({ status }) {
         });
         if (!resp.ok) throw new Error(`GET failed: ${resp.status}`);
         const data = await resp.json();
-        if (!cancelled) setMessages(data.messages || []);
+        if (cancelled) return;
+        storeBenefits = data.benefits || null;
+        // Re-renders the page, so the perk lists pick up the store's amounts.
+        onLoaded();
+        setMessages(data.messages || []);
       } catch (e) {
         // No banners is fine; the rest of the page doesn't depend on them.
         console.error("HoneyClubPage: failed to load loyalty messages", e);
@@ -369,7 +397,10 @@ function PerkList({ perks, currency }) {
     <s-unordered-list>
       {perks.map(([key, amount]) => (
         <s-list-item key={key}>
-          {t(key, amount != null ? { amount: money(amount, currency) } : undefined)}
+          {t(
+            key,
+            amount != null ? { amount: money(perkAmount(key, amount, currency), currency) } : undefined,
+          )}
         </s-list-item>
       ))}
     </s-unordered-list>

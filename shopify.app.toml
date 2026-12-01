@@ -51,6 +51,16 @@ api_version = "2026-01"
 [pos]
 embedded = false
 
+# Required by Shopify from 2026-12-01 because this app has write_themes and an
+# app proxy. Lists every external server the extensions fetch from. Shopify
+# domains and the store's own domains must not be listed.
+[network_access]
+allowed_sources = [
+  "https://honey-birdette-checkout-amd.onrender.com",
+  "https://honey-birdette-birthday-app.onrender.com",
+  "https://hb-stores-api-prod.herokuapp.com",
+]
+
 [discount.metafields.app.function-configuration]
 type = "json"
 name = "Function configuration"

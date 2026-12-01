@@ -156,6 +156,21 @@ export function redeemedTagFromConfig(config) {
   return type === "one_per_customer" ? tag : "";
 }
 
+// "One per qualifying item": every qualifying ("buy X") unit in the cart earns
+// one discounted gift unit (5 bras = 5 chains). Only the buy-X triggers have a
+// qualifying product to count, so any other trigger stays one per order.
+export const PER_QUALIFYING_ITEM = "one_per_qualifying_item";
+export function triggerSupportsPerQualifyingItem(triggerType) {
+  return triggerType === "buy_x_get_y" || triggerType === "buy_x_and_min_spend";
+}
+export function isPerQualifyingItem(config) {
+  return (
+    String(config?.redemption_type || "").toLowerCase() === PER_QUALIFYING_ITEM &&
+    config?.kind !== "loyalty" &&
+    triggerSupportsPerQualifyingItem(String(config?.trigger_type || "min_spend"))
+  );
+}
+
 // Metafield wiring.
 export const SHOP_METAFIELD_NAMESPACE = "$app:gift-with-purchase";
 export const SHOP_METAFIELD_KEY = "configs";
@@ -273,6 +288,7 @@ export function buildFunctionConfig(c, qualifyingProductIds = []) {
         : {}),
     ...(allowedCountries.length ? { allowed_countries: allowedCountries } : {}),
     ...(redeemedTag ? { redeemed_tag: redeemedTag } : {}),
+    ...(isPerQualifyingItem(c) ? { per_qualifying_item: true } : {}),
     discount_percentage:
       Number.isFinite(pct) && pct > 0 && pct <= 100
         ? pct
