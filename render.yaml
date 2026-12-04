@@ -47,6 +47,9 @@ services:
       # from the legacy webhook server.
       - key: WEBHOOK_MONITOR_SECRET
         sync: false
+      # Shared secret presented by the daily lingerie-set-sync cron below.
+      - key: LINGERIE_SET_SYNC_SECRET
+        sync: false
 
   # Hourly webhook-monitor housekeeping: roll raw WebhookEvent rows up into
   # WebhookHourly and prune (raw 30 days, hourly 90 days, queue samples 30 days).
@@ -62,4 +65,21 @@ services:
       - key: APP_URL
         value: https://honey-birdette-checkout-amd.onrender.com
       - key: WEBHOOK_MONITOR_SECRET
+        sync: false              # must match the web service's value
+
+  # Daily lingerie set parent sync on every region the app is installed on.
+  # Same work as the "Apply - sync parents" button on the app's
+  # "Sync lingerie set parents to children" page.
+  - type: cron
+    name: lingerie-set-sync
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    schedule: "0 17 * * *"       # 17:00 UTC daily = 3am/4am Sydney, overnight for AU
+    region: singapore
+    autoDeploy: false
+    dockerCommand: node ./scripts/lingerie-set-sync-cron.mjs
+    envVars:
+      - key: APP_URL
+        value: https://honey-birdette-checkout-amd.onrender.com
+      - key: LINGERIE_SET_SYNC_SECRET
         sync: false              # must match the web service's value

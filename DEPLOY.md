@@ -132,6 +132,25 @@ These are isolated in `app/lib/kibo.server.js` / `kiboChecker.server.js` so
 finalizing them is a contained edit. `prisma migrate deploy` ships the new
 `KiboFailedOrder` table automatically via the `setup` script.
 
+## 6. Lingerie set sync (daily cron)
+
+The **Sync lingerie set parents to children** page writes each `Lingerie Set`
+parent into its children's `custom.lingerie_set_parent` list. The same sync runs
+automatically once a day on every store the app is installed on, via the Render
+cron service `lingerie-set-sync` (17:00 UTC, `scripts/lingerie-set-sync-cron.mjs`),
+which calls `/api/lingerie-set-sync` on the web service.
+
+One-time setup in Render:
+
+1. Blueprint -> sync, so the `lingerie-set-sync` cron service is created from
+   `render.yaml`.
+2. Set `LINGERIE_SET_SYNC_SECRET` to the same random value on **both** the web
+   service and the cron service.
+
+The cron has `autoDeploy: false`, so redeploy it by hand if the script changes.
+"Trigger Run" on the cron service runs it on demand; its logs show per-store
+totals. Set `DRY_RUN=true` on the cron service to scan without writing.
+
 ## Notes
 
 - `DATABASE_URL` is `file:dev.sqlite` locally and `file:/data/prod.sqlite` on
