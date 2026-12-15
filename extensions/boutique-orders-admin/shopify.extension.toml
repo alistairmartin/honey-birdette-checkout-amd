@@ -1,0 +1,21 @@
+# Boutique Orders (admin) - Admin block on the customer details page.
+# Shows staff a customer's in-store (retail POS) purchases from Omneo, the same
+# data the customer sees on their Boutique Orders account page.
+# Add it in admin: Customers > open a customer > Blocks > + Block.
+#
+# Data comes from /api/admin/omneo-transactions
+# (see app/routes/api.admin.omneo-transactions.jsx).
+api_version = "2026-01"
+
+[[extensions]]
+# Merchant-facing name and description live in locales/en.default.json
+name = "t:name"
+description = "t:description"
+handle = "boutique-orders-admin"
+uid = "ec03860f-61fe-4e48-8d40-fbc140ddc20665445917"
+type = "ui_extension"
+
+# Only 1 target can be specified for each Admin block extension
+[[extensions.targeting]]
+module = "./src/BoutiqueOrdersBlock.jsx"
+target = "admin.customer-details.block.render"

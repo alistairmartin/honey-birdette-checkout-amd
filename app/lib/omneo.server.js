@@ -32,6 +32,11 @@ export function omneoShopConfig(shop) {
   return SHOPS[shop] ?? null;
 }
 
+// Staff-facing link to a profile in the Omneo manager.
+export function omneoManagerProfileUrl(profileId) {
+  return `https://${OMNEO_TENANT}.manager.getomneo.com/profiles/${encodeURIComponent(profileId)}?tab=overview`;
+}
+
 export function omneoConfigured() {
   return !!process.env.OMNEO_API_TOKEN;
 }
