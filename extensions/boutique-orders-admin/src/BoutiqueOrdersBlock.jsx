@@ -1,6 +1,7 @@
 // Admin block on the customer details page: the customer's in-store (POS)
 // purchases from Omneo. Preact + Polaris web components (s-*) and the global
-// `shopify` object.
+// `shopify` object. This is a summary; item-level detail lives in the
+// boutique-orders-details popup, opened by the "View details" button.
 import "@shopify/ui-extensions/preact";
 import { render } from "preact";
 import { useEffect, useState } from "preact/hooks";
@@ -41,63 +42,46 @@ async function fetchPage(customerId, page) {
   return resp.json();
 }
 
+// How many purchases the block lists; the popup shows everything.
+const BLOCK_LIMIT = 5;
+
+// Opens the boutique-orders-details admin action (popup) on this customer.
+function openDetails() {
+  shopify.navigation.navigate("extension://boutique-orders-details");
+}
+
 function BoutiqueOrdersBlock() {
   // gid://shopify/Customer/123 of the customer being viewed.
   const customerId = shopify.data?.selected?.[0]?.id;
 
-  // undefined = loading, null = failed, object = loaded first page.
-  const [first, setFirst] = useState(undefined);
-  const [transactions, setTransactions] = useState([]);
-  const [page, setPage] = useState(1);
-  const [hasMore, setHasMore] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [moreError, setMoreError] = useState(false);
+  // undefined = loading, null = failed, object = loaded.
+  const [data, setData] = useState(undefined);
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     if (!customerId) {
-      setFirst(null);
+      setData(null);
       return;
     }
     let cancelled = false;
-    setFirst(undefined);
+    setData(undefined);
     fetchPage(customerId, 1)
-      .then((data) => {
-        if (cancelled) return;
-        setFirst(data);
-        setTransactions(data.transactions || []);
-        setHasMore(!!data.hasMore);
-        setPage(1);
+      .then((result) => {
+        if (!cancelled) setData(result);
       })
       .catch((e) => {
         console.error("BoutiqueOrdersBlock: failed to load", e);
-        if (!cancelled) setFirst(null);
+        if (!cancelled) setData(null);
       });
     return () => {
       cancelled = true;
     };
   }, [customerId, attempt]);
 
-  async function loadMore() {
-    setLoadingMore(true);
-    setMoreError(false);
-    try {
-      const data = await fetchPage(customerId, page + 1);
-      setTransactions((prev) => [...prev, ...(data.transactions || [])]);
-      setHasMore(!!data.hasMore);
-      setPage(page + 1);
-    } catch (e) {
-      console.error("BoutiqueOrdersBlock: failed to load more", e);
-      setMoreError(true);
-    } finally {
-      setLoadingMore(false);
-    }
-  }
-
   let body;
-  if (first === undefined) {
+  if (data === undefined) {
     body = <s-spinner />;
-  } else if (first === null) {
+  } else if (data === null) {
     body = (
       <s-stack gap="small-300">
         <s-text color="subdued">{t("loadError")}</s-text>
@@ -106,30 +90,30 @@ function BoutiqueOrdersBlock() {
         </s-stack>
       </s-stack>
     );
-  } else if (!first.profileId) {
+  } else if (!data.profileId) {
     body = <s-text color="subdued">{t("notLinked")}</s-text>;
   } else {
+    const transactions = data.transactions || [];
+    const shown = transactions.slice(0, BLOCK_LIMIT);
+    const more = transactions.length > shown.length || !!data.hasMore;
+
     body = (
       <s-stack gap="base">
-        {transactions.length === 0 && !hasMore && <s-text color="subdued">{t("empty")}</s-text>}
+        {transactions.length === 0 && !data.hasMore && <s-text color="subdued">{t("empty")}</s-text>}
 
-        {transactions.map((tx, i) => (
+        {shown.map((tx, i) => (
           <s-stack key={tx.id} gap="base">
             {i > 0 && <s-divider />}
             <Transaction tx={tx} />
           </s-stack>
         ))}
 
-        {moreError && <s-text color="subdued">{t("loadMoreError")}</s-text>}
-
         <s-stack direction="inline" gap="base" alignItems="center">
-          {hasMore && (
-            <s-button loading={loadingMore} onClick={loadMore}>
-              {t("showMore")}
-            </s-button>
+          {(transactions.length > 0 || data.hasMore) && (
+            <s-button onClick={openDetails}>{more ? t("viewAll") : t("viewDetails")}</s-button>
           )}
-          {first.profileUrl && (
-            <s-link href={first.profileUrl} target="_blank">
+          {data.profileUrl && (
+            <s-link href={data.profileUrl} target="_blank">
               {t("openInOmneo")}
             </s-link>
           )}
@@ -141,11 +125,14 @@ function BoutiqueOrdersBlock() {
   return <s-admin-block heading={t("heading")}>{body}</s-admin-block>;
 }
 
-// One purchase: date, total, store and receipt, with its items behind a toggle
-// so the block stays short on customers with many purchases.
+// One purchase as a summary row: date, total, store, receipt and item count.
+// Items themselves are in the popup, since the block has a height cap.
 function Transaction({ tx }) {
-  const [open, setOpen] = useState(false);
-  const details = [tx.location, tx.receipt && t("receipt", { ref: tx.receipt })].filter(Boolean);
+  const details = [
+    tx.location,
+    tx.receipt && t("receipt", { ref: tx.receipt }),
+    tx.items.length > 0 && t("itemCount", { count: tx.items.length }),
+  ].filter(Boolean);
 
   return (
     <s-stack gap="small-300">
@@ -158,45 +145,6 @@ function Transaction({ tx }) {
       </s-stack>
 
       {details.length > 0 && <s-text color="subdued">{details.join(" · ")}</s-text>}
-
-      {tx.items.length > 0 && (
-        <s-stack direction="inline">
-          <s-button variant="tertiary" onClick={() => setOpen(!open)}>
-            {open ? t("hideItems") : t("viewItems", { count: tx.items.length })}
-          </s-button>
-        </s-stack>
-      )}
-
-      {open &&
-        tx.items.map((item, i) => (
-          <s-stack
-            key={`${tx.id}-${i}`}
-            direction="inline"
-            gap="small-300"
-            alignItems="center"
-            justifyContent="space-between"
-          >
-            <s-stack direction="inline" gap="small-300" alignItems="center">
-              <s-thumbnail src={item.image || ""} alt={item.name} size="small-200" />
-              <s-stack gap="none">
-                <s-stack direction="inline" gap="small-300" alignItems="center">
-                  <s-text>{item.name}</s-text>
-                  {item.isReturn && <s-badge tone="critical">{t("return")}</s-badge>}
-                </s-stack>
-                <ItemDetails item={item} />
-              </s-stack>
-            </s-stack>
-            {item.price != null && <s-text>{money(item.price, tx.currency)}</s-text>}
-          </s-stack>
-        ))}
     </s-stack>
   );
-}
-
-// "10 / DD · Qty 2". Returned lines have a negative quantity.
-function ItemDetails({ item }) {
-  const quantity = Math.abs(item.quantity);
-  const parts = [item.size, quantity > 1 && t("quantity", { quantity })].filter(Boolean);
-  if (parts.length === 0) return null;
-  return <s-text color="subdued">{parts.join(" · ")}</s-text>;
 }

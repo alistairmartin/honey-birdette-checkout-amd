@@ -5,13 +5,14 @@
   "empty": "No boutique purchases found for this customer in Omneo.",
   "notLinked": "This customer isn't linked to an Omneo profile, so there are no boutique purchases to show.",
   "loadError": "Couldn't load boutique purchases from Omneo. Try again.",
-  "loadMoreError": "Couldn't load more purchases. Try again.",
   "retry": "Retry",
   "return": "Return",
   "receipt": "Receipt {{ref}}",
-  "quantity": "Qty {{quantity}}",
-  "viewItems": "View items ({{count}})",
-  "hideItems": "Hide items",
-  "showMore": "Show more",
-  "openInOmneo": "Open profile in Omneo"
+  "openInOmneo": "Open profile in Omneo",
+  "itemCount": {
+    "one": "{{count}} item",
+    "other": "{{count}} items"
+  },
+  "viewDetails": "View details",
+  "viewAll": "View all purchases"
 }

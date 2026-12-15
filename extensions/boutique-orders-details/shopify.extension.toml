@@ -1,0 +1,23 @@
+# Boutique Orders details - Admin action (popup) on the customer details page.
+# Full view of a customer's in-store (retail POS) purchases from Omneo: every
+# purchase with its items, sizes, images and prices.
+#
+# Opened from the "View details" button in the boutique-orders-admin block
+# (navigation.navigate("extension://boutique-orders-details")), and also listed
+# under More actions on the customer page.
+#
+# Data comes from /api/admin/omneo-transactions
+# (see app/routes/api.admin.omneo-transactions.jsx).
+api_version = "2026-01"
+
+[[extensions]]
+# Merchant-facing name and description live in locales/en.default.json
+name = "t:name"
+description = "t:description"
+handle = "boutique-orders-details"
+uid = "d297b609-e3b0-4d9c-ac95-c4cb59620b53ae9614bf"
+type = "ui_extension"
+
+[[extensions.targeting]]
+module = "./src/BoutiqueOrdersDetails.jsx"
+target = "admin.customer-details.action.render"
